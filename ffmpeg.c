@@ -51,6 +51,7 @@ struct ff_s {
 	bool stream_completed;
 	bool header_written;
 	bool trailer_written;
+	unsigned spdif_rate;
 	int64_t spdif_pts;
 	const AVInputFormat *input_format;
 	AVFormatContext *formatC;
@@ -353,6 +354,8 @@ static int _write_spdif_data(void *opaque, u8_t *buffer, int buf_size) {
 	return buf_size;
 }
 
+static void _free_ff_spdif(void);
+
 static decode_state ff_decode(void) {
 	int r;
 	s32_t *optr = NULL;
@@ -450,6 +453,50 @@ static decode_state ff_decode(void) {
 #endif
 
 		if (ff->bitstream_mode) {
+			int content_rate = 48000;
+			unsigned target_spdif_rate = 192000;
+
+			if (ff->codecP && ff->codecP->sample_rate > 0) {
+				content_rate = ff->codecP->sample_rate;
+				target_spdif_rate = ((content_rate % 44100) == 0) ? 176400 : 192000;
+			} else if (ff->bitstream_format == 'E') {
+				LOCK_S;
+				if (_buf_used(streambuf) >= 6) {
+					u8_t eh[6];
+					size_t c = _buf_cont_read(streambuf);
+					for (size_t k = 0; k < 6; k++) {
+						eh[k] = (k < c) ? streambuf->readp[k] : streambuf->buf[k - c];
+					}
+					if (eh[0] == 0x0B && eh[1] == 0x77) {
+						u8_t fscod = (eh[4] >> 6) & 0x03;
+						if (fscod == 1) content_rate = 44100;
+						else if (fscod == 2) content_rate = 32000;
+					}
+				}
+				UNLOCK_S;
+				target_spdif_rate = (unsigned)content_rate * 4;
+			} else if (ff->bitstream_format == 'T') {
+				LOCK_S;
+				if (_buf_used(streambuf) >= 12) {
+					u8_t ms[12];
+					size_t c = _buf_cont_read(streambuf);
+					for (size_t k = 0; k < 12; k++) {
+						ms[k] = (k < c) ? streambuf->readp[k] : streambuf->buf[k - c];
+					}
+					if (ms[4] == 0xF8 && ms[5] == 0x72 && ms[6] == 0x6F && ms[7] == 0xBA) {
+						u8_t rb = (ms[8] >> 4) & 0x0F;
+						content_rate = ((rb & 8) ? 44100 : 48000) << (rb & 7);
+					}
+				}
+				UNLOCK_S;
+				target_spdif_rate = ((content_rate % 44100) == 0) ? 176400 : 192000;
+			}
+
+			if (ff->out_formatC && ff->spdif_rate != target_spdif_rate) {
+				LOG_INFO("recreating spdif muxer for rate change (%u -> %u)", ff->spdif_rate, target_spdif_rate);
+				_free_ff_spdif();
+			}
+
 			if (!ff->out_formatC) {
 				AVStream *out_stream;
 				AVDictionary *opts = NULL;
@@ -489,47 +536,18 @@ static decode_state ff_decode(void) {
 						return DECODE_ERROR;
 					}
 				} else if (ff->bitstream_format == 'E') {
-					int ec3_rate = 48000;
-					LOCK_S;
-					if (_buf_used(streambuf) >= 6) {
-						u8_t eh[6];
-						size_t c = _buf_cont_read(streambuf);
-						for (size_t k = 0; k < 6; k++) {
-							eh[k] = (k < c) ? streambuf->readp[k] : streambuf->buf[k - c];
-						}
-						if (eh[0] == 0x0B && eh[1] == 0x77) {
-							u8_t fscod = (eh[4] >> 6) & 0x03;
-							if (fscod == 1) ec3_rate = 44100;
-							else if (fscod == 2) ec3_rate = 32000;
-						}
-					}
-					UNLOCK_S;
 					out_stream->codecpar->codec_type = AVMEDIA_TYPE_AUDIO;
 					out_stream->codecpar->codec_id = AV_CODEC_ID_EAC3;
-					out_stream->codecpar->sample_rate = ec3_rate;
+					out_stream->codecpar->sample_rate = content_rate;
 				} else {
-					int thd_rate = 48000;
-					LOCK_S;
-					if (_buf_used(streambuf) >= 12) {
-						u8_t ms[12];
-						size_t c = _buf_cont_read(streambuf);
-						for (size_t k = 0; k < 12; k++) {
-							ms[k] = (k < c) ? streambuf->readp[k] : streambuf->buf[k - c];
-						}
-						if (ms[4] == 0xF8 && ms[5] == 0x72 && ms[6] == 0x6F && ms[7] == 0xBA) {
-							u8_t rb = (ms[8] >> 4) & 0x0F;
-							thd_rate = ((rb & 8) ? 44100 : 48000) << (rb & 7);
-						}
-					}
-					UNLOCK_S;
 					out_stream->codecpar->codec_type = AVMEDIA_TYPE_AUDIO;
 					out_stream->codecpar->codec_id = AV_CODEC_ID_TRUEHD;
-					out_stream->codecpar->sample_rate = thd_rate;
+					out_stream->codecpar->sample_rate = content_rate;
 				}
 				out_stream->codecpar->codec_tag = 0;
 
 				if (ff->bitstream_format == 'H') {
-					AV(ff, dict_set, &opts, "dtshd_rate", "768000", 0);
+					AV(ff, dict_set, &opts, "dtshd_rate", (target_spdif_rate == 176400) ? "705600" : "768000", 0);
 				}
 
 				o = AVFORMAT(ff, write_header, ff->out_formatC, &opts);
@@ -539,18 +557,20 @@ static decode_state ff_decode(void) {
 					return DECODE_ERROR;
 				}
 				ff->out_bitstream_format = ff->bitstream_format;
+				ff->spdif_rate = target_spdif_rate;
 				ff->header_written = true;
 				ff->trailer_written = false;
 				ff->spdif_pts = 0;
 			} else {
-				LOG_INFO("reusing persistent spdif muxer for gapless bitstream (fmt=%c)", ff->bitstream_format);
+				LOG_INFO("reusing persistent spdif muxer for gapless bitstream (fmt=%c, rate=%u)", ff->bitstream_format, ff->spdif_rate);
 			}
 
 			LOCK_O;
-			LOG_INFO("setting bitstream track_start (fmt=%c, ch=%u, rate=192000)", ff->bitstream_format, ff->bitstream_channels);
-			output.next_sample_rate = 192000;
+			LOG_INFO("setting bitstream track_start (fmt=%c, ch=%u, rate=%u)", ff->bitstream_format, ff->bitstream_channels, ff->spdif_rate);
+			output.next_sample_rate = ff->spdif_rate;
 			output.next_channels = ff->bitstream_channels;
 			output.next_is_bitstream = true;
+			output.next_bitstream_format = ff->bitstream_format;
 			output.next_replay_gain = FIXED_ONE;
 			IF_DSD( output.next_fmt = PCM; )
 			output.track_start = outputbuf->writep;
@@ -583,6 +603,9 @@ static decode_state ff_decode(void) {
 
 			LOCK_O;
 			LOG_INFO("setting track_start");
+			output.next_channels = 2;
+			output.next_is_bitstream = false;
+			output.next_bitstream_format = 0;
 			output.next_sample_rate = decode_newstream(ff->codecP->sample_rate, output.supported_rates);
 			IF_DSD(	output.next_fmt = PCM; )
 			output.track_start = outputbuf->writep;
@@ -975,6 +998,7 @@ static void _free_ff_spdif(void) {
 	ff->stream_completed = false;
 	ff->header_written = false;
 	ff->trailer_written = false;
+	ff->spdif_rate = 0;
 	ff->spdif_pts = 0;
 }
 

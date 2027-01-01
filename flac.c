@@ -209,6 +209,7 @@ static FLAC__StreamDecoderWriteStatus write_cb(const FLAC__StreamDecoder *decode
 		output.track_start = outputbuf->writep;
 		output.next_channels = out_channels;
 		output.next_is_bitstream = false;
+		output.next_bitstream_format = 0;
 		decode.new_stream = false;
 
 #if DSD

@@ -22,10 +22,11 @@ OPT_NOSSLSYM   = -DNO_SSLSYM
 OPT_OPUS       = -DOPUS
 OPT_PORTAUDIO  = -DPORTAUDIO
 OPT_PULSEAUDIO = -DPULSEAUDIO
+OPT_WASAPI     = -DWASAPI
 
 SOURCES = \
 	main.c slimproto.c buffer.c stream.c utils.c \
-	output.c output_alsa.c output_pa.c output_stdout.c output_pack.c output_pulse.c decode.c \
+	output.c output_alsa.c output_pa.c output_wasapi.c output_stdout.c output_pack.c output_pulse.c decode.c \
 	flac.c pcm.c vorbis.c
 
 SOURCES_DSD      = dsd.c dop.c dsd2pcm/dsd2pcm.c
@@ -45,6 +46,7 @@ LINK_LINUX       = -ldl
 LINK_ALSA        = -lasound
 LINK_PORTAUDIO   = -lportaudio
 LINK_PULSEAUDIO  = -lpulse
+LINK_WASAPI      = -lole32 -lavrt -lksuser -luuid -lws2_32 -liphlpapi
 LINK_RPI         = -lgpiod
 LINK_SSL         = -lssl -lcrypto
 LINK_ALAC        = -lalac
@@ -149,6 +151,8 @@ ifneq (,$(findstring $(OPT_PULSEAUDIO), $(OPTS)))
 	LDADD += $(LINK_PULSEAUDIO)
 else ifneq (,$(findstring $(OPT_PORTAUDIO), $(OPTS)))
 	LDADD += $(LINK_PORTAUDIO)
+else ifneq (,$(findstring $(OPT_WASAPI), $(OPTS)))
+	LDADD += $(LINK_WASAPI)
 else
 	LDADD += $(LINK_ALSA)
 endif

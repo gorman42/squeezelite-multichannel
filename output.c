@@ -129,7 +129,8 @@ frames_t _output_frames(frames_t avail) {
 			if (output.track_start == outputbuf->readp) {
 				unsigned delay = 0;
 				bool hdmi_fmt_change = (output.out_channels != output.next_channels ||
-				                        output.is_bitstream != output.next_is_bitstream);
+				                        output.is_bitstream != output.next_is_bitstream ||
+				                        output.bitstream_format != output.next_bitstream_format);
 				if (hdmi_fmt_change) {
 					delay = hdmi_delay;
 #if PULSEAUDIO
@@ -169,6 +170,7 @@ frames_t _output_frames(frames_t avail) {
 				output.current_sample_rate = output.next_sample_rate;
 				output.out_channels = output.next_channels;
 				output.is_bitstream = output.next_is_bitstream;
+				output.bitstream_format = output.next_bitstream_format;
 				frame_bytes = output_frame_bytes(output.out_channels, output.is_bitstream);
 				IF_DSD(
 				   output.outfmt = output.next_fmt;
@@ -462,6 +464,8 @@ void output_init_common(log_level level, const char *device, unsigned output_buf
 	output.next_channels = 2;
 	output.is_bitstream = false;
 	output.next_is_bitstream = false;
+	output.bitstream_format = 0;
+	output.next_bitstream_format = 0;
 	for (i = 0; i < MAX_CHANNELS; ++i) {
 		output.gain[i] = FIXED_ONE;
 	}
@@ -522,6 +526,8 @@ void output_flush(void) {
 	output.fade = FADE_INACTIVE;
 	output.is_bitstream = false;
 	output.next_is_bitstream = false;
+	output.bitstream_format = 0;
+	output.next_bitstream_format = 0;
 	output.out_channels = 2;
 	output.next_channels = 2;
 	if (output.state != OUTPUT_OFF) {

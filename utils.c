@@ -273,16 +273,37 @@ void get_mac(u8_t mac[]) {
 #endif
 
 #if WIN
+#ifdef _MSC_VER
 #pragma comment(lib, "IPHLPAPI.lib")
+#endif
 void get_mac(u8_t mac[]) {
-	IP_ADAPTER_INFO AdapterInfo[16];
-	DWORD dwBufLen = sizeof(AdapterInfo);
-	DWORD dwStatus = GetAdaptersInfo(AdapterInfo, &dwBufLen);
-	
+	DWORD dwBufLen = 0;
+	PIP_ADAPTER_INFO pAdapterList = NULL;
+
 	mac[0] = mac[1] = mac[2] = mac[3] = mac[4] = mac[5] = 0;
 
-	if (GetAdaptersInfo(AdapterInfo, &dwBufLen) == ERROR_SUCCESS) {
-		memcpy(mac, AdapterInfo[0].Address, 6);
+	if (GetAdaptersInfo(NULL, &dwBufLen) == ERROR_BUFFER_OVERFLOW && dwBufLen > 0) {
+		pAdapterList = (PIP_ADAPTER_INFO)malloc(dwBufLen);
+		if (pAdapterList && GetAdaptersInfo(pAdapterList, &dwBufLen) == ERROR_SUCCESS) {
+			PIP_ADAPTER_INFO cur = pAdapterList;
+			PIP_ADAPTER_INFO fallback = NULL;
+			while (cur) {
+				if (cur->AddressLength == 6 &&
+				    (cur->Address[0] | cur->Address[1] | cur->Address[2] |
+				     cur->Address[3] | cur->Address[4] | cur->Address[5])) {
+					if (!fallback) fallback = cur;
+					if (strcmp(cur->IpAddressList.IpAddress.String, "0.0.0.0") != 0) {
+						fallback = cur;
+						break;
+					}
+				}
+				cur = cur->Next;
+			}
+			if (fallback) {
+				memcpy(mac, fallback->Address, 6);
+			}
+		}
+		free(pAdapterList);
 	}
 }
 #endif

@@ -70,6 +70,9 @@ static void usage(const char *argv0) {
 #if ALSA
 		   "  -a <b>:<p>:<f>:<m>\tSpecify ALSA params to open output device, b = buffer time in ms or size in bytes, p = period count or size in bytes, f sample format (16|24|24_3|32), m = use mmap (0|1)\n"
 #endif
+#if WASAPI
+		   "  -a <b>:<f>\t\tSpecify WASAPI Exclusive params to open output device, b = buffer time in ms (default 40), f = sample format (16|24|24_3|32)\n"
+#endif
 #if PORTAUDIO
 #if PA18API
 		   "  -a <frames>:<buffers>\tSpecify output target 4 byte frames per buffer, number of buffers\n"
@@ -178,6 +181,9 @@ static void usage(const char *argv0) {
 #if PA18API
 		   "18"
 #endif
+#endif
+#if WASAPI
+		   " WASAPI"
 #endif
 #if PULSEAUDIO
 		   " PULSEAUDIO"
@@ -801,6 +807,9 @@ int main(int argc, char **argv) {
 #if PORTAUDIO
 		output_init_pa(log_output, output_device, output_buf_size, output_params, rates, rate_delay, idle);
 #endif
+#if WASAPI
+		output_init_wasapi(log_output, output_device, output_buf_size, output_params, rates, rate_delay, idle);
+#endif
 #if PULSEAUDIO
 		output_init_pulse(log_output, output_device, output_buf_size, output_params, rates, rate_delay, idle);
 #endif
@@ -872,6 +881,9 @@ int main(int argc, char **argv) {
 #endif
 #if PORTAUDIO
 		output_close_pa();
+#endif
+#if WASAPI
+		output_close_wasapi();
 #endif
 #if PULSEAUDIO
 		output_close_pulse();

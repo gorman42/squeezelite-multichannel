@@ -55,11 +55,13 @@
 #define WIN       0
 #define PORTAUDIO 1
 #define FREEBSD   0
-#elif defined (_MSC_VER)
+#elif defined (_MSC_VER) || defined (_WIN32)
 #define LINUX     0
 #define OSX       0
 #define WIN       1
+#if !defined(WASAPI) && !defined(PORTAUDIO)
 #define PORTAUDIO 1
+#endif
 #define FREEBSD   0
 #elif defined(__FreeBSD__) || defined(__OpenBSD__)
 #define LINUX     0
@@ -82,6 +84,14 @@
 #define ALSA       1
 #else
 #define ALSA       0
+#endif
+
+#if WIN && defined(WASAPI)
+#undef WASAPI
+#define WASAPI     1
+#else
+#undef WASAPI
+#define WASAPI     0
 #endif
 
 #if SUN
@@ -280,6 +290,10 @@
 #undef SL_LITTLE_ENDIAN
 #endif
 
+#if defined(__MINGW32__) && !defined(__USE_MINGW_ANSI_STDIO)
+#define __USE_MINGW_ANSI_STDIO 1
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -345,9 +359,23 @@ typedef int64_t   s64_t;
 
 #if WIN
 
+#if !defined(_WIN32_WINNT) || (_WIN32_WINNT < 0x0601)
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
 #include <io.h>
+#ifdef __MINGW32__
+#include <stdbool.h>
+#include <stdint.h>
+#include <unistd.h>
+#endif
 
 #define STREAM_THREAD_STACK_SIZE (1024 * 64)
 #define DECODE_THREAD_STACK_SIZE (1024 * 128)
@@ -361,11 +389,13 @@ typedef __int16 s16_t;
 typedef __int32 s32_t;
 typedef __int64 s64_t;
 
+#ifndef __MINGW32__
 typedef BOOL bool;
 #define true TRUE
 #define false FALSE
 
 #define inline __inline
+#endif
 
 #define mutex_type HANDLE
 #define mutex_create(m) m = CreateMutex(NULL, FALSE, NULL)
@@ -375,21 +405,25 @@ typedef BOOL bool;
 #define mutex_destroy(m) CloseHandle(m)
 #define thread_type HANDLE
 
-#define usleep(x) Sleep(x/1000)
-#define sleep(x) Sleep(x*1000)
+#define usleep(x) Sleep(((x) > 0 && (x) < 1000) ? 1 : ((x) / 1000))
+#define sleep(x) Sleep((x) * 1000)
 #define last_error() WSAGetLastError()
 #define ERROR_WOULDBLOCK WSAEWOULDBLOCK
+#ifndef __MINGW32__
 #define open _open
 #define read _read
 #define snprintf _snprintf
+#endif
 
 #if !defined(ECONNABORTED)
 #define ECONNABORTED	WSAECONNABORTED
 #endif
 
-#define in_addr_t u32_t
+#define in_addr_t u_long
+#ifndef __MINGW32__
 #define socklen_t int
 #define ssize_t int
+#endif
 
 #define RTLD_NOW 0
 
@@ -510,7 +544,9 @@ void *dlopen(const char *filename, int flag);
 void *dlsym(void *handle, const char *symbol);
 char *dlerror(void);
 int poll(struct pollfd *fds, unsigned long numfds, int timeout);
+#ifndef __MINGW32__
 #define strncasecmp strnicmp
+#endif
 #endif
 #if LINUX || FREEBSD
 void touch_memory(u8_t *buf, size_t size);
@@ -657,12 +693,16 @@ struct outputstate {
 	u8_t next_channels;        // next track output channels: 2, 6, or 8
 	bool is_bitstream;         // true for IEC 61937 passthrough ('E', 'T', 'H')
 	bool next_is_bitstream;    // true if next track is IEC 61937 passthrough
+	char bitstream_format;     // active IEC 61937 format: 0, 'E', 'T', or 'H'
+	char next_bitstream_format;// next track IEC 61937 format: 0, 'E', 'T', or 'H'
 	u32_t gain[MAX_CHANNELS];  // per-channel fixed-point 16.16 gain (unity = 0x10000)
 	signed char chmap[MAX_CHANNELS]; // ALSA output slot -> internal channel index (-1 = silence)
 	bool chmap_active;         // true if ALSA driver requires non-identity channel remapping
 	const char *device;
-#if ALSA
+#if ALSA || WASAPI
 	unsigned buffer;
+#endif
+#if ALSA
 	unsigned period;
 #endif
 	bool  track_started; 
@@ -741,6 +781,16 @@ bool test_open(const char *device, unsigned rates[], bool userdef_rates);
 void output_init_pa(log_level level, const char *device, unsigned output_buf_size, char *params, unsigned rates[], unsigned rate_delay, unsigned idle);
 void output_close_pa(void);
 void _pa_open(void);
+#endif
+
+// output_wasapi.c
+#if WASAPI
+#define WASAPI_BUFFER_TIME 40
+void list_devices(void);
+void set_volume(unsigned left, unsigned right);
+bool test_open(const char *device, unsigned rates[], bool userdef_rates);
+void output_init_wasapi(log_level level, const char *device, unsigned output_buf_size, char *params, unsigned rates[], unsigned rate_delay, unsigned idle);
+void output_close_wasapi(void);
 #endif
 
 // output_pulse.c

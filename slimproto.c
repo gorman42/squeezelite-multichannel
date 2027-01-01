@@ -373,6 +373,7 @@ static void process_strm(u8_t *pkt, int len) {
 			LOCK_O;
 			output.next_channels = out_ch;
 			output.next_is_bitstream = is_bitstream;
+			output.next_bitstream_format = is_bitstream ? strm->format : 0;
 			UNLOCK_O;
 			if (strm->format != '?') {
 				codec_open(strm->format, strm->pcm_sample_size, strm->pcm_sample_rate, strm->pcm_channels, strm->pcm_endianness);
@@ -448,6 +449,7 @@ static void process_codc(u8_t *pkt, int len) {
 	LOCK_O;
 	output.next_channels = out_ch;
 	output.next_is_bitstream = is_bitstream;
+	output.next_bitstream_format = is_bitstream ? codc->format : 0;
 	if (is_bitstream) {
 		output.next_replay_gain = FIXED_ONE;
 		output.current_replay_gain = FIXED_ONE;
