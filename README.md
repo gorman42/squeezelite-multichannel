@@ -78,6 +78,18 @@ LibreELEC ships FFmpeg shared libraries (`libavcodec`, `libavformat`, `libavutil
    make -f Makefile.libreelec FFMPEG_INC=../ffmpeg-master
    ```
 
+### piCorePlayer Build (Raspberry Pi 4/5 64-bit, Docker Cross-Compile)
+
+piCorePlayer (64-bit `aarch64`) does not ship FFmpeg or all standalone codec libraries by default. `build-pcp-arm64.sh` builds a self-contained `aarch64` binary inside a Debian Bookworm Docker container, statically linking all codecs, `libsoxr`, and a minimal FFmpeg 7.1.1 build (`spdif` muxer + required audio demuxers/parsers/decoders) while dynamically linking only standard system libraries (`libasound`, `libssl`, `libcrypto`, `libc`, `libm`).
+
+1. Ensure Docker is installed and running on your build host.
+2. Run the cross-compile script from the repository root (outputs the stripped binary to `../pcp-build/squeezelite-custom` by default, or pass custom source and output directories):
+   ```bash
+   ./build-pcp-arm64.sh
+   # Optional: ./build-pcp-arm64.sh /path/to/squeezelite /path/to/output-dir
+   ```
+3. Copy `squeezelite-custom` to `/mnt/mmcblk0p2/tce/squeezelite-custom` on piCorePlayer (`chmod +x`), select **Custom** binary in the piCorePlayer web UI, and save/reboot.
+
 ### Build Flags
 
 Standard Squeezelite Makefile flags apply:
