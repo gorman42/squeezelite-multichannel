@@ -45,12 +45,26 @@ s32_t to_gain(float f) {
 
 extern struct outputstate output;
 
+static inline s32_t _fetch_mch_sample(const s32_t *frame, u8_t ch, u8_t channels, bool remap, bool unity) {
+	signed char src = remap ? output.chmap[ch] : (signed char)ch;
+	if (src < 0 || src >= (signed char)channels) {
+		return 0;
+	}
+	s32_t raw = frame[(u8_t)src];
+	return unity ? raw : gain(output.gain[(u8_t)src], raw);
+}
+
 static void _scale_and_pack_frames_mch(void *outputptr, s32_t *inputptr, frames_t cnt, u8_t channels, output_format format) {
 	frames_t i;
 	u8_t ch;
 	bool unity = true;
+	bool remap = output.chmap_active;
 
-	for (ch = 0; ch < channels && ch < MAX_CHANNELS; ++ch) {
+	if (channels == 0 || channels > MAX_CHANNELS) {
+		return;
+	}
+
+	for (ch = 0; ch < channels; ++ch) {
 		if (output.gain[ch] != FIXED_ONE) {
 			unity = false;
 			break;
@@ -62,24 +76,25 @@ static void _scale_and_pack_frames_mch(void *outputptr, s32_t *inputptr, frames_
 		{
 			u32_t *optr = (u32_t *)(void *)outputptr;
 #if SL_LITTLE_ENDIAN
-			if (unity) {
+			if (unity && !remap) {
 				memcpy(outputptr, inputptr, cnt * channels * sizeof(s32_t));
 			} else {
 				for (i = 0; i < cnt; ++i) {
 					for (ch = 0; ch < channels; ++ch) {
-						s32_t sample = *(inputptr++);
-						*(optr++) = (u32_t)gain(output.gain[ch], sample);
+						*(optr++) = (u32_t)_fetch_mch_sample(inputptr, ch, channels, remap, unity);
 					}
+					inputptr += channels;
 				}
 			}
 #else
 			for (i = 0; i < cnt; ++i) {
 				for (ch = 0; ch < channels; ++ch) {
-					s32_t sample = unity ? *(inputptr++) : gain(output.gain[ch], *(inputptr++));
+					s32_t sample = _fetch_mch_sample(inputptr, ch, channels, remap, unity);
 					*(optr++) =
 						(sample & 0xff000000) >> 24 | (sample & 0x00ff0000) >> 8 |
 						(sample & 0x0000ff00) << 8  | (sample & 0x000000ff) << 24;
 				}
+				inputptr += channels;
 			}
 #endif
 		}
@@ -89,7 +104,7 @@ static void _scale_and_pack_frames_mch(void *outputptr, s32_t *inputptr, frames_
 			u32_t *optr = (u32_t *)(void *)outputptr;
 			for (i = 0; i < cnt; ++i) {
 				for (ch = 0; ch < channels; ++ch) {
-					s32_t sample = unity ? *(inputptr++) : gain(output.gain[ch], *(inputptr++));
+					s32_t sample = _fetch_mch_sample(inputptr, ch, channels, remap, unity);
 #if SL_LITTLE_ENDIAN
 					*(optr++) = (u32_t)(sample >> 8);
 #else
@@ -97,6 +112,7 @@ static void _scale_and_pack_frames_mch(void *outputptr, s32_t *inputptr, frames_
 						(sample & 0xff000000) >> 16 | (sample & 0x00ff0000) | ((sample & 0x0000ff00) << 16);
 #endif
 				}
+				inputptr += channels;
 			}
 		}
 		break;
@@ -105,11 +121,12 @@ static void _scale_and_pack_frames_mch(void *outputptr, s32_t *inputptr, frames_
 			u8_t *optr = (u8_t *)(void *)outputptr;
 			for (i = 0; i < cnt; ++i) {
 				for (ch = 0; ch < channels; ++ch) {
-					s32_t sample = unity ? *(inputptr++) : gain(output.gain[ch], *(inputptr++));
+					s32_t sample = _fetch_mch_sample(inputptr, ch, channels, remap, unity);
 					*(optr++) = (sample & 0x0000ff00) >>  8;
 					*(optr++) = (sample & 0x00ff0000) >> 16;
 					*(optr++) = (sample & 0xff000000) >> 24;
 				}
+				inputptr += channels;
 			}
 		}
 		break;
@@ -118,7 +135,7 @@ static void _scale_and_pack_frames_mch(void *outputptr, s32_t *inputptr, frames_
 			u16_t *optr = (u16_t *)(void *)outputptr;
 			for (i = 0; i < cnt; ++i) {
 				for (ch = 0; ch < channels; ++ch) {
-					s32_t sample = unity ? *(inputptr++) : gain(output.gain[ch], *(inputptr++));
+					s32_t sample = _fetch_mch_sample(inputptr, ch, channels, remap, unity);
 					u16_t s16 = (u16_t)(sample >> 16);
 #if SL_LITTLE_ENDIAN
 					*(optr++) = s16;
@@ -126,6 +143,7 @@ static void _scale_and_pack_frames_mch(void *outputptr, s32_t *inputptr, frames_
 					*(optr++) = (u16_t)((s16 >> 8) | (s16 << 8));
 #endif
 				}
+				inputptr += channels;
 			}
 		}
 		break;

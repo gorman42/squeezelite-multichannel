@@ -330,6 +330,88 @@ static bool pcm_probe(const char *device) {
 	return true;
 }
 
+#ifdef SND_CHMAP_API_VERSION
+// Map an ALSA channel position to Squeezelite's canonical internal LPCM slot:
+// 0=FL, 1=FR, 2=RL, 3=RR, 4=FC, 5=LFE, 6=SL, 7=SR
+// Returns -1 for unused padding slots (SND_CHMAP_NA), or -2 if unsupported.
+static signed char alsa_chpos_to_internal(unsigned int raw_pos) {
+	if (raw_pos & SND_CHMAP_DRIVER_SPEC) {
+		return -2;
+	}
+	switch (raw_pos & SND_CHMAP_POSITION_MASK) {
+	case SND_CHMAP_NA:  return -1;
+	case SND_CHMAP_FL:  return 0;
+	case SND_CHMAP_FR:  return 1;
+	case SND_CHMAP_RL:  return 2;
+	case SND_CHMAP_RR:  return 3;
+	case SND_CHMAP_FC:  return 4;
+	case SND_CHMAP_LFE: return 5;
+	case SND_CHMAP_SL:
+	case SND_CHMAP_RLC: return 6;
+	case SND_CHMAP_SR:
+	case SND_CHMAP_RRC: return 7;
+	default:            return -2;
+	}
+}
+#endif
+
+static void alsa_update_chmap(snd_pcm_t *pcm, unsigned channels, bool is_bitstream) {
+	output.chmap_active = false;
+#ifdef SND_CHMAP_API_VERSION
+	if (is_bitstream || channels <= 2 || channels > MAX_CHANNELS) {
+		return;
+	}
+
+	snd_pcm_chmap_t *chmap = snd_pcm_get_chmap(pcm);
+	if (!chmap) {
+		return;
+	}
+
+	if (chmap->channels == channels) {
+		signed char tmp_map[MAX_CHANNELS];
+		unsigned seen_mask = 0;
+		bool non_identity = false;
+		bool valid = true;
+
+		for (unsigned i = 0; i < channels; ++i) {
+			signed char src = alsa_chpos_to_internal(chmap->pos[i]);
+			if (src < -1 || src >= (signed char)channels) {
+				valid = false;
+				break;
+			}
+			if (src >= 0) {
+				if (seen_mask & (1u << (unsigned)src)) {
+					valid = false;
+					break;
+				}
+				seen_mask |= (1u << (unsigned)src);
+			}
+			tmp_map[i] = src;
+			if (src != (signed char)i) {
+				non_identity = true;
+			}
+		}
+
+		// Require FL+FR present so all-NA pro-audio USB DAC maps keep identity order
+		if (valid && non_identity && (seen_mask & 0x03u) == 0x03u) {
+			for (unsigned i = 0; i < MAX_CHANNELS; ++i) {
+				output.chmap[i] = (i < channels) ? tmp_map[i] : -1;
+			}
+			output.chmap_active = true;
+			LOG_INFO("ALSA chmap remap active (ch=%u): [%d,%d,%d,%d,%d,%d,%d,%d]", channels,
+			         output.chmap[0], output.chmap[1], output.chmap[2], output.chmap[3],
+			         output.chmap[4], output.chmap[5], output.chmap[6], output.chmap[7]);
+		}
+	}
+
+	free(chmap);
+#else
+	(void)pcm;
+	(void)channels;
+	(void)is_bitstream;
+#endif
+}
+
 #if DSD
 static int alsa_open(const char *device, unsigned sample_rate, unsigned alsa_buffer, unsigned alsa_period, dsd_format outfmt) {
 #else
@@ -350,6 +432,7 @@ static int alsa_open(const char *device, unsigned sample_rate, unsigned alsa_buf
 	alsa.rate = 0;
 	alsa.channels = 0;
 	alsa.is_bitstream = false;
+	output.chmap_active = false;
 	alsa.format = alsa.configured_format;
 #if DSD
 	alsa.outfmt = PCM;
@@ -546,9 +629,18 @@ static int alsa_open(const char *device, unsigned sample_rate, unsigned alsa_buf
 	// ensure we have two buffer sizes of samples before starting output
 	output.start_frames = alsa.buffer_size * 2;
 
+	// set params
+	if ((err = snd_pcm_hw_params(pcmp, hw_params)) < 0) {
+		LOG_ERROR("unable to set hw params: %s", snd_strerror(err));
+		return err;
+	}
+
+	// query driver channel map after hw_params (e.g. Raspberry Pi vc4-hdmi CEA-861 order)
+	alsa_update_chmap(pcmp, target_channels, is_bitstream);
+
 	// create or grow intermediate buffer for non mmap case for all but NATIVE_FORMAT
 	// this is used to pack samples into the output format before calling writei
-	if (!alsa.mmap && (alsa.format != NATIVE_FORMAT || is_bitstream)) {
+	if (!alsa.mmap && (alsa.format != NATIVE_FORMAT || is_bitstream || output.chmap_active)) {
 		size_t needed = alsa.buffer_size * output_frame_bytes(target_channels, is_bitstream);
 		if (needed > alsa.write_buf_size) {
 			u8_t *nbuf = realloc(alsa.write_buf, needed);
@@ -559,12 +651,6 @@ static int alsa_open(const char *device, unsigned sample_rate, unsigned alsa_buf
 			alsa.write_buf = nbuf;
 			alsa.write_buf_size = needed;
 		}
-	}
-
-	// set params
-	if ((err = snd_pcm_hw_params(pcmp, hw_params)) < 0) {
-		LOG_ERROR("unable to set hw params: %s", snd_strerror(err));
-		return err;
 	}
 
 	// dump info
@@ -628,7 +714,7 @@ static int _write_frames(frames_t out_frames, bool silence, s32_t gainL, s32_t g
 		}
 	)
 
-	if (alsa.mmap || alsa.format != NATIVE_FORMAT || output.is_bitstream) {
+	if (alsa.mmap || alsa.format != NATIVE_FORMAT || output.is_bitstream || output.chmap_active) {
 
 		outputptr = alsa.mmap ? (areas[0].addr + (areas[0].first + offset * areas[0].step) / 8) : alsa.write_buf;
 

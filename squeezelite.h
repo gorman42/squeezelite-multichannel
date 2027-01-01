@@ -658,6 +658,8 @@ struct outputstate {
 	bool is_bitstream;         // true for IEC 61937 passthrough ('E', 'T', 'H')
 	bool next_is_bitstream;    // true if next track is IEC 61937 passthrough
 	u32_t gain[MAX_CHANNELS];  // per-channel fixed-point 16.16 gain (unity = 0x10000)
+	signed char chmap[MAX_CHANNELS]; // ALSA output slot -> internal channel index (-1 = silence)
+	bool chmap_active;         // true if ALSA driver requires non-identity channel remapping
 	const char *device;
 #if ALSA
 	unsigned buffer;
